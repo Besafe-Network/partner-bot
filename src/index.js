@@ -1,10 +1,11 @@
-import { Client, Events, GatewayIntentBits, MessageFlags, REST, Routes } from 'discord.js';
+import { ActivityType, Client, Events, GatewayIntentBits, MessageFlags, REST, Routes } from 'discord.js';
 import { BeSafeClient, BeSafeApiError, BeSafeNetworkError } from 'besafe.js';
 import { config } from './config.js';
 import { commandDefinitions } from './commands.js';
 import { isStaff, denyInteraction, extractUserId } from './gate.js';
 import { profileEmbed, ageEmbed, actionResultEmbed } from './embeds.js';
 import { actionButtons, banModal, unbanModal, scoreModal, parseActionId } from './interactions.js';
+import { probeApiKey } from './keyprobe.js';
 
 const besafe = new BeSafeClient({
   apiKey: config.besafeApiKey,
@@ -220,10 +221,51 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 // ---------------------------------------------------------------------------
+// Dynamic presence — reflects whether the configured API key is a valid admin
+// key, re-probed every 2 minutes. Transient network failures never flap the
+// status: only definitive answers change it.
+// ---------------------------------------------------------------------------
+const PRESENCE = {
+  good: '🛡️ Official BeSafe Partner',
+  bad: '⚠️ Incorrect key — need a valid admin key',
+};
+const KEY_PROBE_INTERVAL_MS = 2 * 60 * 1000;
+let lastPresenceText = null;
+
+function applyPresence(text) {
+  if (text === lastPresenceText) return;
+  client.user.setPresence({
+    status: 'online',
+    activities: [{ type: ActivityType.Custom, name: text, state: text }],
+  });
+  lastPresenceText = text;
+}
+
+async function refreshKeyPresence() {
+  const result = await probeApiKey(config.besafeBaseUrl || 'https://besafe-network.com', config.besafeApiKey);
+  if (result.state === 'unreachable') {
+    console.warn(`[KeyProbe] API unreachable (${result.detail || 'unknown'}) — keeping current status`);
+    return;
+  }
+  const healthy = result.state === 'admin';
+  applyPresence(healthy ? PRESENCE.good : PRESENCE.bad);
+  if (healthy) {
+    console.log(`[KeyProbe] Admin key confirmed${result.botName ? ` (${result.botName})` : ''}`);
+  } else {
+    console.warn(`[KeyProbe] Key problem: ${result.state}${result.scope ? ` (scope: ${result.scope})` : ''} — commands needing admin will fail`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Startup — register commands, then log in.
 // ---------------------------------------------------------------------------
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`[Bot] Logged in as ${readyClient.user.tag}`);
+
+  await refreshKeyPresence();
+  setInterval(() => {
+    refreshKeyPresence().catch((err) => console.warn('[KeyProbe] probe failed:', err?.message || err));
+  }, KEY_PROBE_INTERVAL_MS);
 
   try {
     const rest = new REST().setToken(config.discordToken);

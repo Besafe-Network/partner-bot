@@ -31,6 +31,20 @@ the BeSafe dashboard.
 - **Age Check** is ephemeral in both paths — age data stays visible only to the person who asked.
 - Ban/unban/score confirmations post publicly in the channel for staff audit transparency.
 
+## Dynamic status
+
+The bot's Discord presence reflects the health of the configured API key,
+re-probed every 2 minutes:
+
+- **🛡️ Official BeSafe Partner** — the key is valid and admin-scoped
+- **⚠️ Incorrect key — need a valid admin key** — the key is fake, revoked, or
+  only read/write-scoped (bans/unbans would fail)
+
+Transient network failures never flap the status — only definitive answers
+change it. Probing uses the read-only `GET /api/v2/keys/me` introspection
+endpoint — until the API deployment includes it, the status simply stays
+unset rather than guessing.
+
 ## Access control
 
 Every interaction — slash commands, button clicks, modal submissions — passes
