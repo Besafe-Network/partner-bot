@@ -1,0 +1,113 @@
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+} from 'discord.js';
+
+// ---------------------------------------------------------------------------
+// Buttons — attached to lookup results. customIds carry the target so any
+// staff member can act on the embed later; the role gate re-checks every click.
+// ---------------------------------------------------------------------------
+export function actionButtons(userId) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`act:ban:${userId}`)
+      .setLabel('Ban')
+      .setEmoji('🔨')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(`act:unban:${userId}`)
+      .setLabel('Unban')
+      .setEmoji('🔓')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`act:score:${userId}`)
+      .setLabel('Adjust Score')
+      .setEmoji('📊')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`act:age:${userId}`)
+      .setLabel('Age Check')
+      .setEmoji('🪪')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Modals — opened by both slash commands and buttons.
+// customId format: modal:<action>:<targetUserId>
+// ---------------------------------------------------------------------------
+function shortInput(id, label, placeholder, required) {
+  return new TextInputBuilder()
+    .setCustomId(id)
+    .setLabel(label)
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder(placeholder)
+    .setRequired(required)
+    .setMaxLength(required ? 300 : 300);
+}
+
+function paragraphInput(id, label, placeholder, required) {
+  return new TextInputBuilder()
+    .setCustomId(id)
+    .setLabel(label)
+    .setStyle(TextInputStyle.Paragraph)
+    .setPlaceholder(placeholder)
+    .setRequired(required)
+    .setMaxLength(1000);
+}
+
+export function banModal(userId) {
+  return new ModalBuilder()
+    .setCustomId(`modal:ban:${userId}`)
+    .setTitle('Issue BeSafe Global Ban')
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        paragraphInput('reason', 'Ban reason (required)', 'Violations committed — shown in the network registry', true)
+      ),
+      new ActionRowBuilder().addComponents(
+        shortInput('vrchat', 'Linked VRChat ID (optional)', 'usr_xxxxxxxx-xxxx-...', false)
+      ),
+      new ActionRowBuilder().addComponents(
+        paragraphInput('evidence', 'Evidence URLs (optional)', 'https://... one per line or space-separated', false)
+      ),
+    );
+}
+
+export function unbanModal(userId) {
+  return new ModalBuilder()
+    .setCustomId(`modal:unban:${userId}`)
+    .setTitle('Lift BeSafe Global Ban')
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        paragraphInput('reason', 'Reason for lifting (optional)', 'Appeal granted / mistaken identity / ...', false)
+      ),
+    );
+}
+
+export function scoreModal(userId) {
+  return new ModalBuilder()
+    .setCustomId(`modal:score:${userId}`)
+    .setTitle('Adjust Reputation Score')
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        shortInput('delta', 'Score change (required, ±50 max)', 'e.g. 5 or -10', true)
+      ),
+      new ActionRowBuilder().addComponents(
+        shortInput('reason', 'Audit reason (optional)', 'Why is this adjustment being made?', false)
+      ),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// customId parsing
+// ---------------------------------------------------------------------------
+export function parseActionId(customId) {
+  // act:<action>:<userId> or modal:<action>:<userId>
+  const parts = String(customId || '').split(':');
+  if (parts.length < 3) return null;
+  return { kind: parts[0], action: parts[1], userId: parts.slice(2).join(':') };
+}

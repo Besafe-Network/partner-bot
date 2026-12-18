@@ -1,0 +1,100 @@
+# BeSafe Partner Staff Bot
+
+A staff-only Discord bot for BeSafe Network partners. Manage global bans,
+reputation scores, user lookups, and age-verification checks through the
+official [`besafe.js`](https://www.npmjs.com/package/besafe.js) SDK — with a
+fully interactive UI: slash commands as entry points, buttons for actions, and
+modals for data entry. No typing long command lines.
+
+This bot is **status-only for age verification** — staff can check verification
+state, but users cannot submit verification through it. Verification happens on
+the BeSafe dashboard.
+
+## Commands
+
+| Command | What happens |
+|---|---|
+| `/lookup <user>` | Full safety profile embed with action buttons: **Ban**, **Unban**, **Adjust Score**, **Age Check** |
+| `/ban <user>` | Opens the ban form (modal): reason, optional VRChat ID, optional evidence links |
+| `/unban <user>` | Opens the unban form (modal): optional lift reason |
+| `/score <user>` | Opens the score form (modal): delta (±50), optional audit reason |
+| `/agecheck <user>` | Age verification status — always ephemeral |
+
+`<user>` accepts a Discord mention, a raw Discord snowflake, or a VRChat
+`usr_...` ID everywhere.
+
+### Interaction model
+
+- `/ban`, `/unban`, `/score` open a **modal** immediately — no options to memorize.
+- `/lookup` posts a profile embed **with buttons any staff member can click later** —
+  one person posts the lookup, another can action it. Buttons open the same modals.
+- **Age Check** is ephemeral in both paths — age data stays visible only to the person who asked.
+- Ban/unban/score confirmations post publicly in the channel for staff audit transparency.
+
+## Access control
+
+Every interaction — slash commands, button clicks, modal submissions — passes
+through the staff gate. Users without a whitelisted role get a denial notice.
+**Anyone can click a button on a public embed, but the bot re-checks roles on
+every click**, so posting a lookup in a mixed channel does not leak write access.
+
+Configured via `STAFF_ROLE_IDS` (comma-separated Discord role IDs). The bot
+**fails closed**: with no valid roles configured, everyone is denied.
+
+> Deploy this bot in staff-only channels. Lookup embeds themselves are public
+> in the channel they're posted in — the gate controls actions, not visibility.
+
+## Setup
+
+```bash
+cp .env.example .env   # fill in values
+npm install
+npm start
+```
+
+### Environment
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `DISCORD_TOKEN` | yes | Bot token from the Discord developer portal |
+| `BESAFE_API_KEY` | yes | BeSafe **admin** API key (`bs_...`) — bans/unbans need the admin tier |
+| `STAFF_ROLE_IDS` | yes | Comma-separated role IDs allowed to use the bot |
+| `GUILD_ID` | no | Register commands to one guild instantly (recommended for testing); omit for global registration (up to 1h propagation) |
+| `BESAFE_BASE_URL` | no | API origin override, defaults to `https://besafe-network.com` |
+
+### Discord developer portal
+
+The bot needs **no privileged intents** — slash commands and role data arrive
+in the interaction payload. Only the default `Guilds` intent is used.
+
+Invite the bot with the `applications.commands` scope (no special permissions
+required — it never moderates the Discord server itself, it only talks to the
+BeSafe API):
+
+```
+https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands
+```
+
+## Docker
+
+```bash
+docker build -t besafe-partner-bot .
+docker run --env-file .env besafe-partner-bot
+```
+
+## How it talks to BeSafe
+
+All operations go through the public v2 API via the `besafe.js` npm package —
+the same endpoints available to any partner integration:
+
+| Bot action | API call |
+|---|---|
+| `/lookup` | `users.get()` — full safety profile |
+| `/agecheck` | `users.getVerification()` — verified status, age, 18+ |
+| Ban modal submit | `bans.create()` — enforcement queues in the background |
+| Unban modal submit | `bans.lift()` |
+| Score modal submit | `users.adjustReputation()` — clamped to ±50 |
+
+Ban enforcement across Discord/VRChat is asynchronous — the confirmation embed
+notes when enforcement is queued. API errors surface their server message in
+the reply (e.g. scope problems if the key isn't admin-tier).
