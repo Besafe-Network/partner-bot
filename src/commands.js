@@ -30,4 +30,9 @@ export const commandDefinitions = [
     .setName('score')
     .setDescription('Adjust reputation — opens the score form')
     .addStringOption(targetOption),
+
+  new SlashCommandBuilder()
+    .setName('link')
+    .setDescription('Link Discord/VRChat alt accounts to an existing ban case — opens the link form')
+    .addStringOption(targetOption),
 ].map((cmd) => cmd.toJSON());

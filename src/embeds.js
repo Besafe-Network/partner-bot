@@ -63,6 +63,24 @@ export function profileEmbed(profile, query) {
     });
   }
 
+  // Evidence links — clickable when they are URLs, inline code otherwise.
+  const evidence = (profile.ban?.evidence || []).filter(Boolean);
+  if (evidence.length) {
+    const parts = [];
+    let total = 0;
+    for (let i = 0; i < evidence.length; i++) {
+      const item = String(evidence[i]);
+      const rendered = /^https?:\/\//i.test(item) ? `[${i + 1}](${item})` : `\`${item.slice(0, 80)}\``;
+      if (total + rendered.length + 2 > 950) {
+        parts.push(`*…and ${evidence.length - parts.length} more on the case page*`);
+        break;
+      }
+      parts.push(rendered);
+      total += rendered.length + 2;
+    }
+    embed.addFields({ name: `📎 Evidence (${evidence.length})`, value: parts.join('  '), inline: false });
+  }
+
   // Full alt listings — the API returns every known linked account on both
   // platforms. Embed field values cap at 1024 chars, so truncate pathological
   // cases (serial offenders accumulate dozens) with an overflow note.

@@ -4,7 +4,7 @@ import { config } from './config.js';
 import { commandDefinitions } from './commands.js';
 import { isStaff, denyInteraction, extractUserId } from './gate.js';
 import { profileEmbed, ageEmbed, actionResultEmbed } from './embeds.js';
-import { actionButtons, banModal, unbanModal, scoreModal, parseActionId } from './interactions.js';
+import { actionButtons, banModal, unbanModal, scoreModal, linkModal, parseActionId } from './interactions.js';
 import { probeApiKey } from './keyprobe.js';
 
 const besafe = new BeSafeClient({
@@ -47,17 +47,45 @@ async function failEdit(interaction, err) {
 // Shared API action implementations — used by both slash-opened modals and
 // button-opened modals, since both converge on the same modal submit handler.
 // ---------------------------------------------------------------------------
+/** Extract a usr_ id out of free input — bare ids, full vrchat.com profile
+ *  links, trailing slashes and query strings all resolve. Two-stage like the
+ *  server: strict hex first, greedy word-char fallback so legacy ids with
+ *  non-hex characters are captured whole rather than truncated. */
+function extractVrcId(piece) {
+  const strict = (piece || '').match(/usr_[a-fA-F0-9-]{8,64}/);
+  if (strict) return strict[0];
+  const broad = (piece || '').match(/usr_[a-zA-Z0-9_-]+/);
+  return broad ? broad[0] : null;
+}
+
+/** Split a free-form multi-id input into a clean deduped list. When extractor
+ *  is given, each piece is normalized through it first (profile links → ids). */
+function parseIdList(input, pattern, extractor) {
+  const out = [];
+  for (const piece of (input || '').split(/[\s,;\n]+/)) {
+    const raw = piece.trim();
+    if (!raw) continue;
+    const id = extractor ? extractor(raw) : raw;
+    if (id && pattern.test(id) && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
 async function executeBan(targetId, fields, actorTag) {
   const evidence = (fields.evidence || '')
     .split(/[\s\n]+/)
     .filter((u) => /^https?:\/\//i.test(u))
     .slice(0, 5);
-  const vrchat = (fields.vrchat || '').trim();
+  const vrchatIds = parseIdList(fields.vrchat, /^usr_[\w-]+$/i, extractVrcId).slice(0, 10);
+  const discordIds = parseIdList(fields.discord, /^\d{15,25}$/).filter((id) => id !== targetId).slice(0, 10);
 
+  // besafe.js passes the options body through transparently — the array fields
+  // reach the API even on versions whose types predate them.
   const result = await besafe.bans.create({
     userId: targetId,
     reason: fields.reason.trim(),
-    ...(vrchat ? { vrchatUserId: vrchat } : {}),
+    ...(vrchatIds.length ? { vrchatUserIds: vrchatIds } : {}),
+    ...(discordIds.length ? { discordIds } : {}),
     ...(evidence.length ? { evidence } : {}),
   });
 
@@ -68,11 +96,66 @@ async function executeBan(targetId, fields, actorTag) {
     lines: [
       `**Target:** \`${targetId}\``,
       `**Reason:** ${fields.reason.trim().slice(0, 400)}`,
-      vrchat ? `**VRChat linked:** \`${vrchat}\`` : null,
+      vrchatIds.length ? `**VRChat linked (${vrchatIds.length}):** ${vrchatIds.map((v) => `\`${v}\``).join(' ')}` : null,
+      discordIds.length ? `**Discord alts linked (${discordIds.length}):** ${discordIds.map((d) => `\`${d}\``).join(' ')}` : null,
+      result.caseNumber ? `**Case:** \`${result.caseNumber}\`` : null,
       evidence.length ? `**Evidence:** ${evidence.length} link(s) attached` : null,
       result.enforcementQueued
-        ? '**Enforcement:** queued — cross-platform bans roll out in the background.'
+        ? '**Enforcement:** queued — every linked account is banned cross-platform in the background.'
         : '**Enforcement:** recorded.',
+      result.message ? `**API:** ${result.message}` : null,
+    ],
+  });
+}
+
+/**
+ * Link accounts to an existing ban case. Uses raw fetch because the published
+ * SDK on npm predates the endpoint — same auth/header conventions as keyprobe.
+ */
+async function executeLink(targetId, fields, actorTag) {
+  const vrchatIds = parseIdList(fields.vrchat, /^usr_[\w-]+$/i, extractVrcId).slice(0, 15);
+  const discordIds = parseIdList(fields.discord, /^\d{15,25}$/).slice(0, 15);
+  if (!vrchatIds.length && !discordIds.length) {
+    throw new Error('No valid IDs entered — provide at least one Discord snowflake or usr_ VRChat ID.');
+  }
+
+  const baseUrl = config.besafeBaseUrl || 'https://besafe-network.com';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/api/v2/bans/${encodeURIComponent(targetId)}/accounts`, {
+      method: 'POST',
+      headers: { 'x-api-key': config.besafeApiKey, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...(discordIds.length ? { discordIds } : {}),
+        ...(vrchatIds.length ? { vrchatUserIds: vrchatIds } : {}),
+      }),
+      signal: controller.signal,
+    });
+  } catch {
+    throw new Error('Could not reach the BeSafe API — network or timeout. Try again.');
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 404) throw new Error('User not found in the BeSafe Network.');
+    throw new Error(body.error || `BeSafe API error (HTTP ${res.status})`);
+  }
+  const result = await res.json().catch(() => ({}));
+
+  return actionResultEmbed({
+    title: '🔗 Accounts Linked to Ban Case',
+    color: 0x8b5cf6,
+    actor: actorTag,
+    lines: [
+      `**Target:** \`${targetId}\``,
+      result.caseNumber ? `**Case:** \`${result.caseNumber}\`` : null,
+      discordIds.length ? `**Discord linked (${discordIds.length}):** ${discordIds.map((d) => `\`${d}\``).join(' ')}` : null,
+      vrchatIds.length ? `**VRChat linked (${vrchatIds.length}):** ${vrchatIds.map((v) => `\`${v}\``).join(' ')}` : null,
+      '**Enforcement:** newly-linked accounts are banned cross-platform in the background — existing case members are not re-notified.',
       result.message ? `**API:** ${result.message}` : null,
     ],
   });
@@ -126,6 +209,7 @@ function modalForAction(action, userId) {
   if (action === 'ban') return banModal(userId);
   if (action === 'unban') return unbanModal(userId);
   if (action === 'score') return scoreModal(userId);
+  if (action === 'link') return linkModal(userId);
   return null;
 }
 
@@ -163,7 +247,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
 
-      if (['ban', 'unban', 'score'].includes(interaction.commandName)) {
+      if (['ban', 'unban', 'score', 'link'].includes(interaction.commandName)) {
         const modal = modalForAction(interaction.commandName, targetId);
         // showModal must be the first response — no defer beforehand.
         await interaction.showModal(modal);
@@ -196,7 +280,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       await interaction.deferReply();
       const fields = {};
-      for (const key of ['reason', 'vrchat', 'evidence', 'delta']) {
+      for (const key of ['reason', 'vrchat', 'discord', 'evidence', 'delta']) {
         try {
           fields[key] = interaction.fields.getTextInputValue(key);
         } catch {
@@ -209,6 +293,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (parsed.action === 'ban') embed = await executeBan(parsed.userId, fields, actorTag);
       else if (parsed.action === 'unban') embed = await executeUnban(parsed.userId, fields, actorTag);
       else if (parsed.action === 'score') embed = await executeScore(parsed.userId, fields, actorTag);
+      else if (parsed.action === 'link') embed = await executeLink(parsed.userId, fields, actorTag);
       else return;
 
       await interaction.editReply({ embeds: [embed] });

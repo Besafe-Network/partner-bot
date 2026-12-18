@@ -31,11 +31,17 @@ export async function denyInteraction(interaction) {
   }
 }
 
-/** Strip Discord mention wrappers and whitespace; return the bare ID. */
+/** Strip Discord mention wrappers and whitespace; return the bare ID.
+ *  Full vrchat.com profile links resolve to the usr_ id they contain. */
 export function extractUserId(input) {
-  return (input || '')
+  const stripped = (input || '')
     .trim()
     .replace(/^<@!?/, '')
     .replace(/>$/, '')
     .trim();
+  const strict = stripped.match(/usr_[a-fA-F0-9-]{8,64}/);
+  if (strict) return strict[0];
+  const broad = stripped.match(/usr_[a-zA-Z0-9_-]+/);
+  if (broad) return broad[0];
+  return stripped;
 }

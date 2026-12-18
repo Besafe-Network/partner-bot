@@ -14,14 +14,29 @@ the BeSafe dashboard.
 
 | Command | What happens |
 |---|---|
-| `/lookup <user>` | Full safety profile embed with action buttons: **Ban**, **Unban**, **Adjust Score**, **Age Check** |
-| `/ban <user>` | Opens the ban form (modal): reason, optional VRChat ID, optional evidence links |
+| `/lookup <user>` | Full safety profile embed — evidence links, **all** Discord/VRChat alts — with action buttons: **Ban**, **Unban**, **Adjust Score**, **Age Check**, **Link Alts** |
+| `/ban <user>` | Opens the ban form (modal): reason, multiple VRChat IDs, extra Discord alt IDs, evidence links |
 | `/unban <user>` | Opens the unban form (modal): optional lift reason |
 | `/score <user>` | Opens the score form (modal): delta (±50), optional audit reason |
 | `/agecheck <user>` | Age verification status — always ephemeral |
+| `/link <user>` | Link additional Discord/VRChat alt accounts to an existing ban case |
 
-`<user>` accepts a Discord mention, a raw Discord snowflake, or a VRChat
-`usr_...` ID everywhere.
+### Multi-account bans and linking
+
+The ban form accepts **multiple accounts** in one submission — space/comma
+separated VRChat IDs and extra Discord IDs. Every linked account is recorded
+on the same ban case, enforced cross-platform together, and lifted together.
+
+`/link` (or the **Link Alts** button on any lookup) attaches newly-discovered
+alts to an existing case after the fact. Enforcement fires **only** for the
+newly-linked accounts — already-banned case members are never re-notified. If
+the ban predates the case system, the case is created retroactively without
+re-pinging the banned user.
+
+`<user>` accepts a Discord mention, a raw Discord snowflake, a VRChat
+`usr_...` ID, or a full VRChat profile link
+(`https://vrchat.com/home/user/usr_...`) — links resolve to the bare ID
+automatically, both here and server-side on every API endpoint.
 
 ### Interaction model
 
@@ -108,6 +123,7 @@ the same endpoints available to any partner integration:
 | Ban modal submit | `bans.create()` — enforcement queues in the background |
 | Unban modal submit | `bans.lift()` |
 | Score modal submit | `users.adjustReputation()` — clamped to ±50 |
+| Link modal submit | `POST /bans/:user/accounts` — links alts to the existing case |
 
 Ban enforcement across Discord/VRChat is asynchronous — the confirmation embed
 notes when enforcement is queued. API errors surface their server message in

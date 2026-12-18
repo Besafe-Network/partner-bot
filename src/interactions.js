@@ -33,6 +33,11 @@ export function actionButtons(userId) {
       .setLabel('Age Check')
       .setEmoji('🪪')
       .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`act:link:${userId}`)
+      .setLabel('Link Alts')
+      .setEmoji('🔗')
+      .setStyle(ButtonStyle.Secondary),
   );
 }
 
@@ -69,10 +74,27 @@ export function banModal(userId) {
         paragraphInput('reason', 'Ban reason (required)', 'Violations committed — shown in the network registry', true)
       ),
       new ActionRowBuilder().addComponents(
-        shortInput('vrchat', 'Linked VRChat ID (optional)', 'usr_xxxxxxxx-xxxx-...', false)
+        paragraphInput('vrchat', 'VRChat IDs to link (optional)', 'usr_xxx usr_yyy — space/comma separated, alts included', false)
+      ),
+      new ActionRowBuilder().addComponents(
+        paragraphInput('discord', 'Extra Discord IDs to link (optional)', 'Alt accounts — space/comma separated snowflakes', false)
       ),
       new ActionRowBuilder().addComponents(
         paragraphInput('evidence', 'Evidence URLs (optional)', 'https://... one per line or space-separated', false)
+      ),
+    );
+}
+
+export function linkModal(userId) {
+  return new ModalBuilder()
+    .setCustomId(`modal:link:${userId}`)
+    .setTitle('Link Accounts to Ban Case')
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        paragraphInput('discord', 'Discord IDs to link', 'Space/comma separated snowflakes — leave blank if none', false)
+      ),
+      new ActionRowBuilder().addComponents(
+        paragraphInput('vrchat', 'VRChat IDs to link', 'usr_xxx usr_yyy — space/comma separated, blank if none', false)
       ),
     );
 }
