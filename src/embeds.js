@@ -63,11 +63,40 @@ export function profileEmbed(profile, query) {
     });
   }
 
-  const vrchat = (profile.vrchatAccounts || []).slice(0, 3);
-  if (vrchat.length) {
+  // Full alt listings — the API returns every known linked account on both
+  // platforms. Embed field values cap at 1024 chars, so truncate pathological
+  // cases (serial offenders accumulate dozens) with an overflow note.
+  const renderAccounts = (accounts, lineFn) => {
+    const lines = [];
+    let total = 0;
+    for (const account of accounts) {
+      const line = lineFn(account);
+      if (total + line.length + 1 > 950) {
+        lines.push('*…and more — full list on the case page*');
+        break;
+      }
+      lines.push(line);
+      total += line.length + 1;
+    }
+    return lines.join('\n');
+  };
+
+  const discordAccounts = profile.discordAccounts || [];
+  if (discordAccounts.length) {
     embed.addFields({
-      name: 'Linked VRChat',
-      value: vrchat.map((v) => `\`${v.vrchatUserId}\` ${v.vrchatUsername || ''}`.trim()).join('\n'),
+      name: `Discord Accounts (${discordAccounts.length})`,
+      value: renderAccounts(discordAccounts, (d) =>
+        `\`${d.discordId}\` ${d.username || ''}${d.isPrimary ? ' — primary' : ''}`.trim()),
+      inline: false,
+    });
+  }
+
+  const vrchatAccounts = profile.vrchatAccounts || [];
+  if (vrchatAccounts.length) {
+    embed.addFields({
+      name: `VRChat Accounts (${vrchatAccounts.length})`,
+      value: renderAccounts(vrchatAccounts, (v) =>
+        `\`${v.vrchatUserId || '?'}\` ${v.vrchatUsername || ''}${v.isPrimary ? ' — primary' : ''}`.trim()),
       inline: false,
     });
   }
