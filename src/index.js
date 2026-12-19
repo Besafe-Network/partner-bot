@@ -3,8 +3,8 @@ import { BeSafeClient, BeSafeApiError, BeSafeNetworkError } from 'besafe.js';
 import { config } from './config.js';
 import { commandDefinitions } from './commands.js';
 import { isStaff, denyInteraction, extractUserId } from './gate.js';
-import { profileEmbed, ageEmbed, actionResultEmbed } from './embeds.js';
-import { actionButtons, banModal, unbanModal, scoreModal, linkModal, parseActionId } from './interactions.js';
+import { profileEmbed, ageEmbed, actionResultEmbed, scanEmbed } from './embeds.js';
+import { actionButtons, banModal, unbanModal, scoreModal, linkModal, scamCheckModal, scamSubmitModal, scanSubmitButton, parseActionId } from './interactions.js';
 import { probeApiKey } from './keyprobe.js';
 
 const besafe = new BeSafeClient({
@@ -108,10 +108,7 @@ async function executeBan(targetId, fields, actorTag) {
   });
 }
 
-/**
- * Link accounts to an existing ban case. Uses raw fetch because the published
- * SDK on npm predates the endpoint — same auth/header conventions as keyprobe.
- */
+/** Link accounts to an existing ban case. */
 async function executeLink(targetId, fields, actorTag) {
   const vrchatIds = parseIdList(fields.vrchat, /^usr_[\w-]+$/i, extractVrcId).slice(0, 15);
   const discordIds = parseIdList(fields.discord, /^\d{15,25}$/).slice(0, 15);
@@ -119,32 +116,10 @@ async function executeLink(targetId, fields, actorTag) {
     throw new Error('No valid IDs entered — provide at least one Discord snowflake or usr_ VRChat ID.');
   }
 
-  const baseUrl = config.besafeBaseUrl || 'https://besafe-network.com';
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  let res;
-  try {
-    res = await fetch(`${baseUrl}/api/v2/bans/${encodeURIComponent(targetId)}/accounts`, {
-      method: 'POST',
-      headers: { 'x-api-key': config.besafeApiKey, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        ...(discordIds.length ? { discordIds } : {}),
-        ...(vrchatIds.length ? { vrchatUserIds: vrchatIds } : {}),
-      }),
-      signal: controller.signal,
-    });
-  } catch {
-    throw new Error('Could not reach the BeSafe API — network or timeout. Try again.');
-  } finally {
-    clearTimeout(timer);
-  }
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    if (res.status === 404) throw new Error('User not found in the BeSafe Network.');
-    throw new Error(body.error || `BeSafe API error (HTTP ${res.status})`);
-  }
-  const result = await res.json().catch(() => ({}));
+  const result = await besafe.bans.linkAccounts(targetId, {
+    ...(discordIds.length ? { discordIds } : {}),
+    ...(vrchatIds.length ? { vrchatUserIds: vrchatIds } : {}),
+  });
 
   return actionResultEmbed({
     title: '🔗 Accounts Linked to Ban Case',
@@ -214,12 +189,116 @@ function modalForAction(action, userId) {
 }
 
 // ---------------------------------------------------------------------------
+// Scam-link defense — host extraction mirrors the server-side scanner exactly
+// (zero-width-obfuscation resistant), so scan verdicts line up with what
+// enforcement would block. Extraction is client-side because links-mode
+// verdicts are per-host — which the submit-unblocked workflow needs.
+// ---------------------------------------------------------------------------
+const ZERO_WIDTH = /[\u200B\u200C\u200D\uFEFF]/g;
+const URLISH = /(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,})(?:\/[^\s]*)?/gi;
+
+function extractHosts(text) {
+  const hosts = [];
+  URLISH.lastIndex = 0;
+  let m;
+  while ((m = URLISH.exec(String(text || '').replace(ZERO_WIDTH, ''))) !== null) {
+    const host = m[1].toLowerCase();
+    if (!hosts.includes(host)) hosts.push(host);
+    if (hosts.length >= 100) break; // API links-mode cap
+  }
+  return hosts;
+}
+
+/** Pull every scannable text fragment out of a message — content plus embed
+ *  text, since phishing is frequently delivered through webhook embeds. */
+function messageScanText(message) {
+  const parts = [message.content || ''];
+  for (const embed of message.embeds || []) {
+    if (embed.title) parts.push(embed.title);
+    if (embed.description) parts.push(embed.description);
+    if (embed.url) parts.push(embed.url);
+    for (const field of embed.fields || []) {
+      if (field.name) parts.push(field.name);
+      if (field.value) parts.push(field.value);
+    }
+  }
+  return parts.join('\n');
+}
+
+// Scan-result store — the submit button needs the unblocked hosts, but they
+// don't fit in a 100-char customId. Entries are ephemeral like the scan
+// results themselves; pruned lazily. Lost on restart — the button then
+// reports the scan as expired, which is honest.
+const scanStore = new Map();
+const SCAN_STORE_TTL_MS = 60 * 60 * 1000;
+let scanCounter = 0;
+
+function storeScan(unblockedHosts) {
+  const now = Date.now();
+  for (const [key, entry] of scanStore) {
+    if (now - entry.at > SCAN_STORE_TTL_MS) scanStore.delete(key);
+  }
+  const key = `${now.toString(36)}${(scanCounter++).toString(36)}`;
+  scanStore.set(key, { hosts: unblockedHosts, at: now });
+  return key;
+}
+
+/** Shared scan execution for the context menu, the /scamcheck form, and any
+ *  future entry point. Returns { embed, components } ready to send. */
+async function executeScan(scanText, { source, actorTag }) {
+  const hosts = extractHosts(scanText);
+  if (!hosts.length) {
+    throw new Error('No links or domains found in that input.');
+  }
+  const response = await besafe.scamDomains.check({ links: hosts });
+  const results = response.results || [];
+  const embed = scanEmbed(results, { source, actor: actorTag });
+
+  const unblocked = results.filter((r) => !r.isBlocked && !r.error).map((r) => r.domain);
+  if (!unblocked.length) return { embed, components: [] };
+  const key = storeScan(unblocked);
+  return { embed, components: [scanSubmitButton(key, unblocked.length)] };
+}
+
+async function executeScamSubmit(fields, actorTag) {
+  // Split on whitespace/commas — the API normalizes and validates each entry
+  // server-side, so raw tokens (full URLs included) go straight through.
+  const domains = (fields.domains || '').split(/[\s,;\n]+/).map((d) => d.trim()).filter(Boolean).slice(0, 50);
+  if (!domains.length) {
+    throw new Error('No domains entered — provide at least one domain or URL.');
+  }
+  const reason = (fields.reason || '').trim();
+  const result = await besafe.scamDomains.submit({
+    domains,
+    ...(reason ? { reason } : {}),
+  });
+
+  return actionResultEmbed({
+    title: result.submitted ? '🚩 Scam Domains Submitted' : '🚩 Scam Submission — Nothing New',
+    color: result.submitted ? 0xef4444 : 0xf59e0b,
+    actor: actorTag,
+    lines: [
+      result.submitted ? `**Submitted (${result.submitted}):** ${result.domains.map((d) => `\`${d}\``).join(' ')}` : null,
+      result.duplicates ? `**Already blocklisted:** \`${result.duplicates}\`` : null,
+      result.rejected?.length
+        ? `**Rejected (${result.rejected.length}):** ${result.rejected.slice(0, 5).map((r) => `\`${r.input}\` — ${r.error}`).join('; ')}`
+        : null,
+      result.submitted
+        ? '**Propagation:** every protected guild blocks these within ~60 seconds.'
+        : null,
+      result.message ? `**API:** ${result.message}` : null,
+    ],
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Interaction routing — the staff gate applies to every type before dispatch.
 // ---------------------------------------------------------------------------
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (!isStaff(interaction)) {
-      if (interaction.isChatInputCommand() || interaction.isButton() || interaction.isModalSubmit()) {
+      // Context-menu commands included — they are write-capable surfaces too.
+      if (interaction.isChatInputCommand() || interaction.isContextMenuCommand() || interaction.isButton() || interaction.isModalSubmit()) {
         await denyInteraction(interaction);
       }
       return;
@@ -227,6 +306,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     // --- Slash commands ---
     if (interaction.isChatInputCommand()) {
+      // Scam forms take no target user — the user option only exists on the
+      // six account-targeting commands, and getString(..., true) throws when absent.
+      if (interaction.commandName === 'scamcheck') {
+        await interaction.showModal(scamCheckModal());
+        return;
+      }
+      if (interaction.commandName === 'submitscam') {
+        await interaction.showModal(scamSubmitModal(null));
+        return;
+      }
+
       const targetId = extractUserId(interaction.options.getString('user', true));
 
       if (interaction.commandName === 'lookup') {
@@ -256,7 +346,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
-    // --- Buttons on lookup embeds ---
+    // --- Message context menu — right-click → Apps → Check Links for Scams ---
+    if (interaction.isMessageContextMenuCommand()) {
+      if (interaction.commandName !== 'Check Links for Scams') return;
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const message = interaction.targetMessage;
+      const scanText = messageScanText(message);
+      const actorTag = interaction.user?.tag || interaction.user?.id;
+      const author = message.author?.tag ? `message by ${message.author.tag}` : 'scanned message';
+      const { embed, components } = await executeScan(scanText, { source: author, actorTag });
+      await interaction.editReply({ embeds: [embed], components });
+      return;
+    }
+
+    // --- Buttons on lookup embeds and scan results ---
     if (interaction.isButton()) {
       const parsed = parseActionId(interaction.customId);
       if (!parsed || parsed.kind !== 'act') return;
@@ -265,6 +368,21 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const status = await besafe.users.getVerification(parsed.userId);
         await interaction.editReply({ embeds: [ageEmbed(status, parsed.userId)] });
+        return;
+      }
+
+      // Scan-result submit — opens the form pre-filled with the unblocked
+      // hosts captured when the scan ran.
+      if (parsed.action === 'scamsubmit') {
+        const entry = scanStore.get(parsed.userId); // third segment is the scan key here
+        if (!entry) {
+          await interaction.reply({
+            content: '⏳ That scan has expired (results are kept for 1 hour) — re-run the scan and submit from the fresh result.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.showModal(scamSubmitModal(entry.hosts.join(' ')));
         return;
       }
 
@@ -278,9 +396,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
       const parsed = parseActionId(interaction.customId);
       if (!parsed || parsed.kind !== 'modal') return;
 
-      await interaction.deferReply();
       const fields = {};
-      for (const key of ['reason', 'vrchat', 'discord', 'evidence', 'delta']) {
+      for (const key of ['reason', 'vrchat', 'discord', 'evidence', 'delta', 'links', 'domains']) {
         try {
           fields[key] = interaction.fields.getTextInputValue(key);
         } catch {
@@ -289,6 +406,23 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       const actorTag = interaction.user?.tag || interaction.user?.id;
+
+      // Scam forms are ephemeral — scan verdicts and submission confirmations
+      // are staff-working artifacts, not audit-trail posts like bans.
+      if (parsed.action === 'scamcheck') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { embed, components } = await executeScan(fields.links, { source: 'manual input', actorTag });
+        await interaction.editReply({ embeds: [embed], components });
+        return;
+      }
+      if (parsed.action === 'scamsubmit') {
+        await interaction.deferReply();
+        const embed = await executeScamSubmit(fields, actorTag);
+        await interaction.editReply({ embeds: [embed] });
+        return;
+      }
+
+      await interaction.deferReply();
       let embed;
       if (parsed.action === 'ban') embed = await executeBan(parsed.userId, fields, actorTag);
       else if (parsed.action === 'unban') embed = await executeUnban(parsed.userId, fields, actorTag);

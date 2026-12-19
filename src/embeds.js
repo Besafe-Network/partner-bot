@@ -148,6 +148,46 @@ export function ageEmbed(status, query) {
   return embed;
 }
 
+/**
+ * Link-scan verdict embed. results are SDK ScamDomainCheckResult entries.
+ * Red when anything is blocked, green when all clean. Host lines capped —
+ * description limit is 4096 but scans of long messages stay readable.
+ */
+export function scanEmbed(results, { source, actor } = {}) {
+  const blocked = results.filter((r) => r.isBlocked);
+  const clean = results.filter((r) => !r.isBlocked && !r.error);
+  const unparseable = results.filter((r) => r.error);
+
+  const embed = new EmbedBuilder()
+    .setTitle(blocked.length ? '🚫 Scam Links Detected' : '✅ Link Scan — All Clean')
+    .setColor(blocked.length ? 0xef4444 : 0x10b981)
+    .setTimestamp();
+  if (actor) embed.setFooter({ text: `Scan by ${actor}` });
+
+  // Blocked entries lead; clean ones follow for context.
+  const lines = [];
+  for (const r of blocked) {
+    const via = r.matchType === 'subdomain' ? `subdomain of \`${r.matchedDomain}\`` : 'exact match';
+    lines.push(`🚫 \`${r.domain}\` — **blocked** (${via})${r.reason ? ` — ${String(r.reason).slice(0, 80)}` : ''}`);
+  }
+  for (const r of clean) {
+    lines.push(`✅ \`${r.domain}\` — not on the blocklist`);
+  }
+
+  const MAX_LINES = 20;
+  let body = lines.slice(0, MAX_LINES).join('\n');
+  if (lines.length > MAX_LINES) body += `\n*…and ${lines.length - MAX_LINES} more*`;
+  if (unparseable.length) body += `\n\n*${unparseable.length} entr${unparseable.length === 1 ? 'y' : 'ies'} had no recognizable hostname*`;
+  embed.setDescription((source ? `**Source:** ${source}\n\n` : '') + (body || '*Nothing scanned*'));
+
+  embed.addFields({
+    name: 'Verdict',
+    value: `\`${results.length}\` host(s) scanned — \`${blocked.length}\` blocked, \`${clean.length}\` clean`,
+    inline: false,
+  });
+  return embed;
+}
+
 export function actionResultEmbed({ title, color, lines, actor }) {
   const embed = new EmbedBuilder()
     .setTitle(title)

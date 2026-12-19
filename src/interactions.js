@@ -125,6 +125,48 @@ export function scoreModal(userId) {
 }
 
 // ---------------------------------------------------------------------------
+// Scam-link defense — check & submit forms. No target user, so the third
+// customId segment is a fixed placeholder the parser ignores for these.
+// ---------------------------------------------------------------------------
+export function scamCheckModal() {
+  return new ModalBuilder()
+    .setCustomId('modal:scamcheck:-')
+    .setTitle('Check Links Against Scam Blocklist')
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        paragraphInput('links', 'Links or message text (required)', 'Paste links one per line — or an entire suspicious message; hosts are extracted automatically', true)
+      ),
+    );
+}
+
+/** Submit form — prefillDomains seeds the domains box from a scan result. */
+export function scamSubmitModal(prefillDomains) {
+  const domainsInput = paragraphInput('domains', 'Domains/URLs to block (required)', 'fake-login.com https://phish.net/claim — space/comma/line separated, max 50', true);
+  if (prefillDomains) domainsInput.setValue(prefillDomains.slice(0, 1000));
+  return new ModalBuilder()
+    .setCustomId('modal:scamsubmit:-')
+    .setTitle('Submit Scam Domains to Network')
+    .addComponents(
+      new ActionRowBuilder().addComponents(domainsInput),
+      new ActionRowBuilder().addComponents(
+        shortInput('reason', 'Reason (optional)', 'Phishing campaign / token grabber / ...', false)
+      ),
+    );
+}
+
+/** Button attached to scan results when unblocked hosts were found —
+ *  opens the submit form pre-filled with those hosts. */
+export function scanSubmitButton(scanKey, count) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`act:scamsubmit:${scanKey}`)
+      .setLabel(`Submit ${count} unblocked host${count === 1 ? '' : 's'} as scam`)
+      .setEmoji('🚩')
+      .setStyle(ButtonStyle.Danger),
+  );
+}
+
+// ---------------------------------------------------------------------------
 // customId parsing
 // ---------------------------------------------------------------------------
 export function parseActionId(customId) {

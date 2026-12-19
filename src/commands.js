@@ -1,4 +1,4 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { ApplicationCommandType, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js';
 
 const targetOption = (opt) =>
   opt.setName('user')
@@ -35,4 +35,18 @@ export const commandDefinitions = [
     .setName('link')
     .setDescription('Link Discord/VRChat alt accounts to an existing ban case — opens the link form')
     .addStringOption(targetOption),
+
+  new SlashCommandBuilder()
+    .setName('scamcheck')
+    .setDescription('Check links or message text against the network scam blocklist — opens the scan form'),
+
+  new SlashCommandBuilder()
+    .setName('submitscam')
+    .setDescription('Submit scam/phishing domains to the network blocklist — opens the submit form'),
+
+  // Message context menu — right-click any message → Apps → this entry.
+  // Scans message content AND embed text for links.
+  new ContextMenuCommandBuilder()
+    .setName('Check Links for Scams')
+    .setType(ApplicationCommandType.Message),
 ].map((cmd) => cmd.toJSON());

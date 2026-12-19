@@ -20,6 +20,9 @@ the BeSafe dashboard.
 | `/score <user>` | Opens the score form (modal): delta (±50), optional audit reason |
 | `/agecheck <user>` | Age verification status — always ephemeral |
 | `/link <user>` | Link additional Discord/VRChat alt accounts to an existing ban case |
+| `/scamcheck` | Opens the scan form: paste links or a whole suspicious message — per-host verdicts against the network scam blocklist |
+| `/submitscam` | Opens the submit form: push scam/phishing domains to the network blocklist (max 50, live in ~60s) |
+| *right-click message* → Apps → **Check Links for Scams** | Scans the message content **and embed text** for links — ephemeral verdicts with a one-click submit flow |
 
 ### Multi-account bans and linking
 
@@ -37,6 +40,17 @@ re-pinging the banned user.
 `usr_...` ID, or a full VRChat profile link
 (`https://vrchat.com/home/user/usr_...`) — links resolve to the bare ID
 automatically, both here and server-side on every API endpoint.
+
+### Scam-link defense workflow
+
+The scan → submit pipeline is built for phishing-response speed:
+
+1. Right-click a suspicious message → **Apps → Check Links for Scams** (or use `/scamcheck` and paste manually).
+2. The bot extracts every host — zero-width-obfuscation resistant, matching the server's enforcement scanner exactly — and returns per-host verdicts: 🚫 blocked (exact or subdomain match, with the parent domain) or ✅ clean.
+3. If any hosts are **not yet blocked**, a **🚩 Submit unblocked hosts as scam** button appears on the result. One click opens the submit form **pre-filled with those hosts** — add a reason, submit, and every protected guild blocks them within ~60 seconds.
+
+Scan results are always ephemeral. Submission confirmations post publicly —
+pushing domains network-wide is an audit-significant action, same as bans.
 
 ### Interaction model
 
@@ -123,7 +137,9 @@ the same endpoints available to any partner integration:
 | Ban modal submit | `bans.create()` — enforcement queues in the background |
 | Unban modal submit | `bans.lift()` |
 | Score modal submit | `users.adjustReputation()` — clamped to ±50 |
-| Link modal submit | `POST /bans/:user/accounts` — links alts to the existing case |
+| Link modal submit | `bans.linkAccounts()` — links alts to the existing case |
+| Scan (context menu / form) | `scamDomains.check()` — per-host verdicts |
+| Scam submit form | `scamDomains.submit()` — network-wide propagation in ~60s |
 
 Ban enforcement across Discord/VRChat is asynchronous — the confirmation embed
 notes when enforcement is queued. API errors surface their server message in

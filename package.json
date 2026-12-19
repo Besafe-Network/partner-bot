@@ -1,7 +1,7 @@
 {
   "name": "besafe-partner-bot",
   "version": "1.0.0",
-  "description": "Staff-only Discord bot for BeSafe Network partners — bans, reputation, lookups, and age checks via the BeSafe API.",
+  "description": "Staff-only Discord bot for BeSafe Network partners \u00e2\u20ac\u201d bans, reputation, lookups, and age checks via the BeSafe API.",
   "type": "module",
   "main": "src/index.js",
   "scripts": {
@@ -11,7 +11,7 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
-    "besafe.js": "^1.0.3",
+    "besafe.js": "^1.0.5",
     "discord.js": "^14.16.3",
     "dotenv": "^16.4.5"
   }
