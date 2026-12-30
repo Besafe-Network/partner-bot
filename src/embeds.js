@@ -215,7 +215,7 @@ function confidenceColor(confidence) {
  * AI evidence-analysis result — the staff review surface. Everything the
  * extraction found, plus the completeness verdict that gates the ban decision.
  */
-export function analysisEmbed(analysis, { actor, processingMs, model, source } = {}) {
+export function analysisEmbed(analysis, { actor, processingMs, model, source, linkFetch } = {}) {
   const embed = new EmbedBuilder()
     .setTitle(analysis.complete ? '🤖 AI Analysis — Case Complete' : '🤖 AI Analysis — Information Missing')
     .setColor(analysis.complete ? confidenceColor(analysis.confidence) : 0xf59e0b)
@@ -311,6 +311,14 @@ export function analysisEmbed(analysis, { actor, processingMs, model, source } =
 
   if (analysis.summary) {
     embed.addFields({ name: 'Summary', value: analysis.summary.slice(0, 1024), inline: false });
+  }
+
+  if (linkFetch && (linkFetch.opened || linkFetch.failed)) {
+    const noteLines = [];
+    if (linkFetch.opened) noteLines.push(`**${linkFetch.opened}** link(s) opened & read by the AI${linkFetch.images ? ` — **${linkFetch.images}** image(s) visually analyzed` : ''}`);
+    const failedNotes = (linkFetch.notes || []).filter((n) => !n.ok).slice(0, 4);
+    for (const n of failedNotes) noteLines.push(`• ⚠️ ${n.url} — *${n.note}*`);
+    embed.addFields({ name: '🔗 Link Indexing', value: noteLines.join('\n').slice(0, 1024), inline: false });
   }
 
   const footerBits = [

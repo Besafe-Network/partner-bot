@@ -379,6 +379,7 @@ async function executeAnalysis({ content, links, context, subjectHint }, { sourc
     model: response.model,
     processingMs: response.processingMs,
     source,
+    linkFetch: response.linkFetch,
   });
 
   // Spell out exactly what Confirm & Ban would do — the decision is only
