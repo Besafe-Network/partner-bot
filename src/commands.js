@@ -44,6 +44,17 @@ export const commandDefinitions = [
     .setName('submitscam')
     .setDescription('Submit scam/phishing domains to the network blocklist — opens the submit form'),
 
+  new SlashCommandBuilder()
+    .setName('analyze')
+    .setDescription('AI evidence analysis — drop a full evidence dump, get ids, evidence and a ban reason (premium key)'),
+
+  // Message context menu — right-click a message containing an evidence dump
+  // → Apps → this entry. Reads message content, embed text, and text file
+  // attachments, so large dumps fit that never would in a modal.
+  new ContextMenuCommandBuilder()
+    .setName('Analyze Evidence (AI)')
+    .setType(ApplicationCommandType.Message),
+
   // Message context menu — right-click any message → Apps → this entry.
   // Scans message content AND embed text for links.
   new ContextMenuCommandBuilder()

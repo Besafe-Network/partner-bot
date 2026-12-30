@@ -22,7 +22,25 @@ the BeSafe dashboard.
 | `/link <user>` | Link additional Discord/VRChat alt accounts to an existing ban case |
 | `/scamcheck` | Opens the scan form: paste links or a whole suspicious message — per-host verdicts against the network scam blocklist |
 | `/submitscam` | Opens the submit form: push scam/phishing domains to the network blocklist (max 50, live in ~60s) |
+| `/analyze` | Opens the AI evidence form: drop a whole evidence dump — Gemini extracts every Discord/VRChat id, catalogs the evidence, and writes a ban reason. **Requires a premium API key** |
+| *right-click message* → Apps → **Analyze Evidence (AI)** | Same analysis, but reads the entire message — content, embed text, **and text file attachments** — so large dumps fit that never would in a modal |
 | *right-click message* → Apps → **Check Links for Scams** | Scans the message content **and embed text** for links — ephemeral verdicts with a one-click submit flow |
+
+### AI evidence analysis workflow (premium)
+
+The bot can turn a messy evidence dump into a decided ban case in under a minute:
+
+1. Paste the dump into `/analyze` — or post it as a message (file attachments included) and right-click → **Analyze Evidence (AI)**.
+2. The network's Gemini pipeline extracts every Discord snowflake and VRChat `usr_` id, classifies each account (primary offender, alt, associate, victim, witness), catalogs every evidence link, and writes a plain-language ban reason. Hallucinated identifiers are impossible: every AI-extracted id/URL is cross-checked against the raw input server-side.
+3. The result posts as a **staff review embed**: the proposed reason, the completeness verdict with exactly what information is missing, and every account with its role.
+4. Staff confirm with buttons:
+   - **🔨 Confirm & Ban** — two-click armed; bans the primary subject plus every account the AI classified as primary/alt/associate, with the evidence attached. Victims, witnesses, and unclassified mentions are never banned automatically.
+   - **✏️ Edit & Ban** — opens the ban form pre-filled with the AI's extraction, so staff correct the selection or the reason before enforcing.
+   - **❌ Dismiss** — drops the case.
+
+Ban enforcement itself runs over the existing `POST /api/v2/bans` endpoint — the AI never decides, it only prepares; the decision is always a staff member's. Analysis results are kept for 1 hour; after that the buttons report the case as expired.
+
+The endpoint is **premium-gated**: the bot's API key needs the premium flag (staff toggle it in the dashboard's API key management), and the network needs a Gemini API key configured in dashboard System Settings. Otherwise the bot surfaces the server's honest error — no silent failures.
 
 ### Multi-account bans and linking
 

@@ -197,3 +197,152 @@ export function actionResultEmbed({ title, color, lines, actor }) {
   if (actor) embed.setFooter({ text: `Action by ${actor}` });
   return embed;
 }
+
+const ROLE_EMOJI = {
+  primary: '🎯',
+  alt: '🔄',
+  associate: '👥',
+  victim: '🛡️',
+  witness: '👁️',
+  unknown: '❓',
+};
+
+function confidenceColor(confidence) {
+  return { high: 0xef4444, medium: 0xf59e0b, low: 0x6b7280 }[confidence] ?? 0x6b7280;
+}
+
+/**
+ * AI evidence-analysis result — the staff review surface. Everything the
+ * extraction found, plus the completeness verdict that gates the ban decision.
+ */
+export function analysisEmbed(analysis, { actor, processingMs, model, source } = {}) {
+  const embed = new EmbedBuilder()
+    .setTitle(analysis.complete ? '🤖 AI Analysis — Case Complete' : '🤖 AI Analysis — Information Missing')
+    .setColor(analysis.complete ? confidenceColor(analysis.confidence) : 0xf59e0b)
+    .setTimestamp();
+
+  const subject = analysis.primarySubject || {};
+  const subjectLine = [
+    subject.displayName ? `**${subject.displayName}**` : '**Unknown offender**',
+    subject.discordId ? `Discord \`${subject.discordId}\`` : null,
+    subject.vrchatUserId ? `VRChat \`${subject.vrchatUserId}\`` : null,
+  ].filter(Boolean).join(' — ');
+
+  embed.addFields({
+    name: '🎯 Primary Subject',
+    value: subjectLine || '*No offender identified*',
+    inline: false,
+  });
+
+  if (analysis.reason) {
+    embed.addFields({ name: '📝 Proposed Ban Reason', value: analysis.reason.slice(0, 1024), inline: false });
+  }
+
+  const meta = [
+    analysis.severityRecommendation ? `**Severity:** \`${analysis.severityRecommendation}\`` : null,
+    analysis.confidence ? `**Confidence:** \`${analysis.confidence}\`` : null,
+    analysis.offenses?.length ? `**Offenses:** ${analysis.offenses.map((o) => `\`${o}\``).join(' ')}` : null,
+  ].filter(Boolean);
+  if (meta.length) embed.addFields({ name: 'Assessment', value: meta.join('\n'), inline: false });
+
+  const renderAccounts = (accounts, idFn) => {
+    const lines = [];
+    let total = 0;
+    for (const acc of accounts) {
+      const line = `${ROLE_EMOJI[acc.role] || '❓'} \`${idFn(acc)}\` ${acc.username || ''} — *${acc.role}*`.trim();
+      if (total + line.length + 1 > 950) {
+        lines.push('*…and more*');
+        break;
+      }
+      lines.push(line);
+      total += line.length + 1;
+    }
+    return lines.join('\n');
+  };
+
+  if (analysis.discordAccounts?.length) {
+    embed.addFields({
+      name: `Discord Accounts (${analysis.discordAccounts.length})`,
+      value: renderAccounts(analysis.discordAccounts, (a) => a.id),
+      inline: false,
+    });
+  }
+  if (analysis.vrchatAccounts?.length) {
+    embed.addFields({
+      name: `VRChat Accounts (${analysis.vrchatAccounts.length})`,
+      value: renderAccounts(analysis.vrchatAccounts, (a) => a.id),
+      inline: false,
+    });
+  }
+  if (analysis.evidence?.length) {
+    const lines = [];
+    let total = 0;
+    for (let i = 0; i < analysis.evidence.length; i++) {
+      const ev = analysis.evidence[i];
+      const desc = ev.description ? ` — ${ev.description.slice(0, 80)}` : '';
+      const line = `[${i + 1}](${ev.url}) \`${ev.type}\`${desc}`;
+      if (total + line.length + 1 > 950) {
+        lines.push(`*…and ${analysis.evidence.length - i} more*`);
+        break;
+      }
+      lines.push(line);
+      total += line.length + 1;
+    }
+    embed.addFields({ name: `📎 Evidence (${analysis.evidence.length})`, value: lines.join('\n'), inline: false });
+  }
+
+  if (analysis.unclassifiedDiscordIds?.length) {
+    const ids = analysis.unclassifiedDiscordIds;
+    const shown = ids.slice(0, 8).map((id) => `\`${id}\``).join(' ');
+    embed.addFields({
+      name: `🔍 Unclassified Snowflakes (${ids.length})`,
+      value: `${shown}${ids.length > 8 ? ` *…and ${ids.length - 8} more*` : ''}\n*Found in the dump but not classified as user accounts — often message/channel ids from chat logs. Check none are missed offender ids.*`.slice(0, 1024),
+      inline: false,
+    });
+  }
+
+  if (!analysis.complete && analysis.missingInfo?.length) {
+    embed.addFields({
+      name: '⚠️ Missing Information',
+      value: analysis.missingInfo.slice(0, 8).map((m) => `• ${m}`).join('\n').slice(0, 1024),
+      inline: false,
+    });
+  }
+
+  if (analysis.summary) {
+    embed.addFields({ name: 'Summary', value: analysis.summary.slice(0, 1024), inline: false });
+  }
+
+  const footerBits = [
+    actor ? `Analysis for ${actor}` : null,
+    model ? `model ${model}` : null,
+    processingMs != null ? `${(processingMs / 1000).toFixed(1)}s` : null,
+  ].filter(Boolean);
+  embed.setFooter({ text: footerBits.join(' • ') || 'AI evidence analysis' });
+
+  if (source) embed.setDescription(`**Source:** ${source}`);
+
+  // Discord hard-caps embeds at 6000 characters total — a rich analysis
+  // (reason + summary + missing-info + accounts + evidence) can blow past it
+  // and the API would reject the whole message. Sacrifice the optional
+  // sections first: summary, then missing-info details, then decision notes.
+  const measure = () => {
+    const data = embed.toJSON();
+    let total = (data.title || '').length + (data.description || '').length + (data.footer?.text || '').length;
+    for (const f of data.fields || []) total += (f.name || '').length + (f.value || '').length;
+    return total;
+  };
+  const droppable = ['🔍 Unclassified Snowflakes', 'Summary', '⚠️ Missing Information'];
+  for (const name of droppable) {
+    if (measure() <= 5800) break;
+    const idx = embed.data.fields?.findIndex((f) => f.name === name || f.name?.startsWith(name + ' (')) ?? -1;
+    if (idx >= 0) embed.data.fields.splice(idx, 1);
+  }
+  // Last resort: hard-truncate the largest field values until it fits.
+  while (measure() > 5900 && embed.data.fields?.length) {
+    const largest = embed.data.fields.reduce((a, b) => ((b.value || '').length > (a.value || '').length ? b : a));
+    if ((largest.value || '').length < 200) break;
+    largest.value = `${largest.value.slice(0, Math.max(200, largest.value.length - 400))}…`;
+  }
+  return embed;
+}

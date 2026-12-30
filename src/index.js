@@ -3,8 +3,8 @@ import { BeSafeClient, BeSafeApiError, BeSafeNetworkError } from 'besafe.js';
 import { config } from './config.js';
 import { commandDefinitions } from './commands.js';
 import { isStaff, denyInteraction, extractUserId } from './gate.js';
-import { profileEmbed, ageEmbed, actionResultEmbed, scanEmbed } from './embeds.js';
-import { actionButtons, banModal, unbanModal, scoreModal, linkModal, scamCheckModal, scamSubmitModal, scanSubmitButton, parseActionId } from './interactions.js';
+import { profileEmbed, ageEmbed, actionResultEmbed, scanEmbed, analysisEmbed } from './embeds.js';
+import { actionButtons, banModal, unbanModal, scoreModal, linkModal, scamCheckModal, scamSubmitModal, scanSubmitButton, analyzeModal, analysisButtons, analysisBanEditModal, parseActionId } from './interactions.js';
 import { probeApiKey } from './keyprobe.js';
 
 const besafe = new BeSafeClient({
@@ -24,6 +24,11 @@ const client = new Client({
 function describeError(err) {
   if (err instanceof BeSafeApiError) {
     const serverMessage = err.responseBody?.error;
+    // Premium/scope rejections carry a precise server explanation — surface it
+    // verbatim instead of the generic key hint, which would mislead staff.
+    if ((err.statusCode === 401 || err.statusCode === 403) && serverMessage && !/invalid api key|api key required|revoked/i.test(serverMessage)) {
+      return serverMessage;
+    }
     if (err.statusCode === 401 || err.statusCode === 403) {
       return 'API key rejected — check that BESAFE_API_KEY is a valid admin-tier key.';
     }
@@ -292,6 +297,173 @@ async function executeScamSubmit(fields, actorTag) {
 }
 
 // ---------------------------------------------------------------------------
+// AI evidence analysis — premium endpoint. Staff drop a full evidence dump,
+// the network's Gemini pipeline extracts every Discord/VRChat id, catalogs the
+// evidence, and writes a plain-language ban reason. The analysis posts as a
+// review embed: staff confirm completeness, then ban over the existing
+// endpoints with the buttons. Results live in a memory store like scan
+// results — button clicks carry only the store key.
+// ---------------------------------------------------------------------------
+const analysisStore = new Map();
+const ANALYSIS_STORE_TTL_MS = 60 * 60 * 1000;
+let analysisCounter = 0;
+
+function storeAnalysis(data) {
+  const now = Date.now();
+  for (const [key, entry] of analysisStore) {
+    if (now - entry.at > ANALYSIS_STORE_TTL_MS) analysisStore.delete(key);
+  }
+  const key = `${now.toString(36)}a${(analysisCounter++).toString(36)}`;
+  analysisStore.set(key, { ...data, at: now });
+  return key;
+}
+
+// Two-click arming for the direct Confirm & Ban button — a network-wide ban
+// must never fire on a single misclick. key → { userId, at }.
+const banArmStore = new Map();
+const BAN_ARM_WINDOW_MS = 15 * 1000;
+
+function armBan(key, userId) {
+  const existing = banArmStore.get(key);
+  if (existing && existing.userId === userId && Date.now() - existing.at < BAN_ARM_WINDOW_MS) {
+    banArmStore.delete(key);
+    return true; // second click inside the window — confirmed
+  }
+  banArmStore.set(key, { userId, at: Date.now() });
+  return false;
+}
+
+/** Which accounts the automatic ban would enforce — primary, alts and
+ *  associates (co-offenders) on both platforms. Victims, witnesses and
+ *  unclassified mentions are deliberately excluded; staff add them manually
+ *  through Edit & Ban when the AI misclassified. */
+function analysisBanInputs(analysis) {
+  const INCLUDE = new Set(['primary', 'alt', 'associate']);
+  const subject = analysis.primarySubject || {};
+  const target = subject.discordId || subject.vrchatUserId || '';
+  const discordIds = [];
+  for (const acc of analysis.discordAccounts || []) {
+    if (!INCLUDE.has(acc.role) || acc.id === target || discordIds.includes(acc.id)) continue;
+    discordIds.push(acc.id);
+  }
+  const vrchatIds = [];
+  for (const acc of analysis.vrchatAccounts || []) {
+    if (!INCLUDE.has(acc.role) || acc.id === target || vrchatIds.includes(acc.id)) continue;
+    vrchatIds.push(acc.id);
+  }
+  const evidence = (analysis.evidence || [])
+    .map((ev) => ev.url)
+    .filter((u) => /^https?:\/\//i.test(u))
+    .slice(0, 10);
+  return { target, discordIds, vrchatIds, evidence, reason: (analysis.reason || '').trim() };
+}
+
+async function executeAnalysis({ content, links, context, subjectHint }, { source, actorTag }) {
+  if (!content?.trim() && !links?.length) {
+    throw new Error('Nothing to analyze — provide evidence text and/or evidence links.');
+  }
+  const response = await besafe.evidence.analyze({
+    ...(content?.trim() ? { content: content.trim() } : {}),
+    ...(links?.length ? { links } : {}),
+    ...(context?.trim() ? { context: context.trim() } : {}),
+    ...(subjectHint?.trim() ? { subjectHint: subjectHint.trim() } : {}),
+  });
+
+  const analysis = response.analysis || {};
+  const inputs = analysisBanInputs(analysis);
+  const canBan = !!inputs.target && !!inputs.reason;
+  const key = storeAnalysis({ analysis, inputs, model: response.model, processingMs: response.processingMs });
+
+  const embed = analysisEmbed(analysis, {
+    actor: actorTag,
+    model: response.model,
+    processingMs: response.processingMs,
+    source,
+  });
+
+  // Spell out exactly what Confirm & Ban would do — the decision is only
+  // informed when the enforcement scope is visible next to the button.
+  const actionLines = [];
+  if (canBan) {
+    actionLines.push(
+      '',
+      `**🔨 Confirm & Ban will enforce:** target \`${inputs.target}\`` +
+      (inputs.discordIds.length ? ` + ${inputs.discordIds.length} Discord account(s)` : '') +
+      (inputs.vrchatIds.length ? ` + ${inputs.vrchatIds.length} VRChat account(s)` : '') +
+      ` — ${inputs.evidence.length} evidence link(s) attached.`,
+      '*Victim/witness/unclassified accounts are never banned automatically — use Edit & Ban to adjust the selection.*',
+    );
+  } else {
+    actionLines.push('', '**No ban possible yet** — the analysis found no offender identifier with a usable reason. Add the missing information and re-run, or use `/ban` manually.');
+  }
+  embed.addFields({ name: 'Decision', value: actionLines.join('\n').slice(0, 1024), inline: false });
+
+  return { embed, components: [analysisButtons(key, canBan)], storeKey: key };
+}
+
+/** Execute the network ban from a stored analysis — either verbatim (Confirm
+ *  & Ban) or with staff-edited fields (Edit & Ban modal submit). */
+async function executeAnalysisBan(inputs, actorTag) {
+  const result = await besafe.bans.create({
+    userId: inputs.target,
+    reason: inputs.reason,
+    ...(inputs.vrchatIds.length ? { vrchatUserIds: inputs.vrchatIds } : {}),
+    ...(inputs.discordIds.length ? { discordIds: inputs.discordIds } : {}),
+    ...(inputs.evidence.length ? { evidence: inputs.evidence } : {}),
+  });
+
+  return actionResultEmbed({
+    title: '🔨 Global Ban Issued — AI-Assisted Case',
+    color: 0xef4444,
+    actor: actorTag,
+    lines: [
+      `**Target:** \`${inputs.target}\``,
+      `**Reason:** ${inputs.reason.slice(0, 400)}`,
+      inputs.vrchatIds.length ? `**VRChat linked (${inputs.vrchatIds.length}):** ${inputs.vrchatIds.map((v) => `\`${v}\``).join(' ')}` : null,
+      inputs.discordIds.length ? `**Discord linked (${inputs.discordIds.length}):** ${inputs.discordIds.map((d) => `\`${d}\``).join(' ')}` : null,
+      result.caseNumber ? `**Case:** \`${result.caseNumber}\`` : null,
+      inputs.evidence.length ? `**Evidence:** ${inputs.evidence.length} link(s) attached` : null,
+      result.enforcementQueued
+        ? '**Enforcement:** queued — every linked account is banned cross-platform in the background.'
+        : '**Enforcement:** recorded.',
+      result.message ? `**API:** ${result.message}` : null,
+    ],
+  });
+}
+
+/** Pull a message's full analyzable text — content, embed text, and text file
+ *  attachments (.txt/.log/.md/.json/.csv). Large incident dumps usually arrive
+ *  as files; a modal could never hold them. */
+async function collectMessageEvidenceText(message) {
+  const parts = [messageScanText(message)];
+  const attachments = message.attachments ? Array.from(message.attachments.values()) : [];
+  for (const att of attachments) {
+    const isText = /^text\//i.test(att.contentType || '') || /\.(txt|log|md|json|csv)$/i.test(att.name || '');
+    if (!isText) continue;
+    if ((att.size || 0) > 400_000) {
+      parts.push(`\n[attachment "${att.name}" skipped — over 400 KB]`);
+      continue;
+    }
+    try {
+      const res = await fetch(att.url);
+      if (res.ok) {
+        const text = await res.text();
+        parts.push(`\n--- attachment: ${att.name} ---\n${text}`);
+      }
+    } catch {
+      parts.push(`\n[attachment "${att.name}" could not be read]`);
+    }
+  }
+  // The API hard-caps content at 150k — truncate rather than fail the whole
+  // analysis, and say so in the payload itself so the AI knows.
+  let combined = parts.join('\n');
+  if (combined.length > 145_000) {
+    combined = `${combined.slice(0, 145_000)}\n\n[dump truncated at 145,000 characters — the original was longer]`;
+  }
+  return combined;
+}
+
+// ---------------------------------------------------------------------------
 // Interaction routing — the staff gate applies to every type before dispatch.
 // ---------------------------------------------------------------------------
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -314,6 +486,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       if (interaction.commandName === 'submitscam') {
         await interaction.showModal(scamSubmitModal(null));
+        return;
+      }
+      if (interaction.commandName === 'analyze') {
+        await interaction.showModal(analyzeModal());
         return;
       }
 
@@ -346,16 +522,38 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
-    // --- Message context menu — right-click → Apps → Check Links for Scams ---
+    // --- Message context menu — right-click → Apps ---
     if (interaction.isMessageContextMenuCommand()) {
-      if (interaction.commandName !== 'Check Links for Scams') return;
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const message = interaction.targetMessage;
-      const scanText = messageScanText(message);
       const actorTag = interaction.user?.tag || interaction.user?.id;
-      const author = message.author?.tag ? `message by ${message.author.tag}` : 'scanned message';
-      const { embed, components } = await executeScan(scanText, { source: author, actorTag });
-      await interaction.editReply({ embeds: [embed], components });
+      const message = interaction.targetMessage;
+
+      if (interaction.commandName === 'Check Links for Scams') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const scanText = messageScanText(message);
+        const author = message.author?.tag ? `message by ${message.author.tag}` : 'scanned message';
+        const { embed, components } = await executeScan(scanText, { source: author, actorTag });
+        await interaction.editReply({ embeds: [embed], components });
+        return;
+      }
+
+      if (interaction.commandName === 'Analyze Evidence (AI)') {
+        // Public reply — the analysis is a staff review artifact: one member
+        // runs it, others confirm or dismiss through the buttons, mirroring
+        // how lookup embeds work.
+        await interaction.deferReply();
+        const dump = await collectMessageEvidenceText(message);
+        if (!dump.trim()) {
+          await interaction.editReply('❌ That message has no analyzable text — no content, embed text, or readable text attachments.');
+          return;
+        }
+        const author = message.author?.tag ? `evidence dump by ${message.author.tag}` : 'evidence dump message';
+        const { embed, components } = await executeAnalysis(
+          { content: dump },
+          { source: author, actorTag },
+        );
+        await interaction.editReply({ embeds: [embed], components });
+        return;
+      }
       return;
     }
 
@@ -386,6 +584,62 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
 
+      // --- AI analysis review buttons — third segment is the analysis store key ---
+      if (parsed.action === 'adismiss') {
+        analysisStore.delete(parsed.userId);
+        banArmStore.delete(parsed.userId);
+        await interaction.update({
+          content: `❌ Analysis dismissed by ${interaction.user?.tag || interaction.user?.id}.`,
+          components: [],
+        });
+        return;
+      }
+
+      if (parsed.action === 'aedit') {
+        const entry = analysisStore.get(parsed.userId);
+        if (!entry) {
+          await interaction.reply({
+            content: '⏳ That analysis has expired (results are kept for 1 hour) — re-run the analysis and decide from the fresh result.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.showModal(analysisBanEditModal(parsed.userId, {
+          reason: entry.inputs.reason,
+          vrchat: entry.inputs.vrchatIds.join(' '),
+          discord: entry.inputs.discordIds.join(' '),
+          evidence: entry.inputs.evidence.join('\n'),
+        }));
+        return;
+      }
+
+      if (parsed.action === 'aban') {
+        const entry = analysisStore.get(parsed.userId);
+        if (!entry) {
+          await interaction.reply({
+            content: '⏳ That analysis has expired (results are kept for 1 hour) — re-run the analysis and decide from the fresh result.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        // Two-click arming — a network-wide ban never fires on one misclick.
+        if (!armBan(parsed.userId, interaction.user?.id)) {
+          await interaction.reply({
+            content: `⚠️ **Confirm network-wide ban of \`${entry.inputs.target}\`** — this bans every classified offender account cross-platform. Click **Confirm & Ban** again within 15 seconds to execute.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.deferReply();
+        const embed = await executeAnalysisBan(entry.inputs, interaction.user?.tag || interaction.user?.id);
+        analysisStore.delete(parsed.userId);
+        // Disable the review buttons on the original analysis embed — the
+        // case is decided; a second staff click must not double-ban.
+        await interaction.message.edit({ components: [] }).catch(() => null);
+        await interaction.editReply({ embeds: [embed] });
+        return;
+      }
+
       const modal = modalForAction(parsed.action, parsed.userId);
       if (modal) await interaction.showModal(modal);
       return;
@@ -397,7 +651,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (!parsed || parsed.kind !== 'modal') return;
 
       const fields = {};
-      for (const key of ['reason', 'vrchat', 'discord', 'evidence', 'delta', 'links', 'domains']) {
+      for (const key of ['reason', 'vrchat', 'discord', 'evidence', 'delta', 'links', 'domains', 'content', 'subject', 'context']) {
         try {
           fields[key] = interaction.fields.getTextInputValue(key);
         } catch {
@@ -406,6 +660,56 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       const actorTag = interaction.user?.tag || interaction.user?.id;
+
+      // AI evidence analysis — public: the result embed is the shared staff
+      // review surface with the decision buttons on it.
+      if (parsed.action === 'analyze') {
+        await interaction.deferReply();
+        const links = (fields.links || '')
+          .split(/[\s,;\n]+/)
+          .map((u) => u.trim())
+          .filter((u) => /^https?:\/\//i.test(u))
+          .slice(0, 50);
+        const { embed, components } = await executeAnalysis(
+          { content: fields.content, links, context: fields.context, subjectHint: fields.subject },
+          { source: 'manual form input', actorTag },
+        );
+        await interaction.editReply({ embeds: [embed], components });
+        return;
+      }
+
+      // Edit & Ban submit — staff-reviewed fields replace the AI defaults;
+      // the target stays fixed to the primary subject from the analysis.
+      if (parsed.action === 'abanedit') {
+        const entry = analysisStore.get(parsed.userId);
+        if (!entry) {
+          await interaction.reply({
+            content: '⏳ That analysis has expired (results are kept for 1 hour) — re-run the analysis and decide from the fresh result.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (!(fields.reason || '').trim()) {
+          await interaction.reply({ content: '❌ A ban reason is required.', flags: MessageFlags.Ephemeral });
+          return;
+        }
+        await interaction.deferReply();
+        const editedInputs = {
+          target: entry.inputs.target,
+          reason: fields.reason.trim(),
+          vrchatIds: parseIdList(fields.vrchat, /^usr_[\w-]+$/i, extractVrcId).slice(0, 10),
+          discordIds: parseIdList(fields.discord, /^\d{15,25}$/).filter((id) => id !== entry.inputs.target).slice(0, 10),
+          evidence: (fields.evidence || '')
+            .split(/[\s\n]+/)
+            .filter((u) => /^https?:\/\//i.test(u))
+            .slice(0, 10),
+        };
+        const embed = await executeAnalysisBan(editedInputs, actorTag);
+        analysisStore.delete(parsed.userId);
+        await interaction.message.edit({ components: [] }).catch(() => null);
+        await interaction.editReply({ embeds: [embed] });
+        return;
+      }
 
       // Scam forms are ephemeral — scan verdicts and submission confirmations
       // are staff-working artifacts, not audit-trail posts like bans.
