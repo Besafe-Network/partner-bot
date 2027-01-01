@@ -249,7 +249,8 @@ export function analysisEmbed(analysis, { actor, processingMs, model, source, li
     const lines = [];
     let total = 0;
     for (const acc of accounts) {
-      const line = `${ROLE_EMOJI[acc.role] || '❓'} \`${idFn(acc)}\` ${acc.username || ''} — *${acc.role}*`.trim();
+      const provenanceNote = acc.provenance === 'image' ? ' 📷*transcribed from image — verify*' : '';
+      const line = `${ROLE_EMOJI[acc.role] || '❓'} \`${idFn(acc)}\` ${acc.username || ''} — *${acc.role}*${provenanceNote}`.trim();
       if (total + line.length + 1 > 950) {
         lines.push('*…and more*');
         break;
